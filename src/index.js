@@ -21,6 +21,9 @@ import {
   isIpAllowed,
   normalizeClientIp,
   securityHeadersMiddleware,
+  parseCookies,
+  signCustomerToken,
+  verifyCustomerToken,
 } from './auth.js';
 import {
   DEFAULT_TEMPLATE,
@@ -43,6 +46,26 @@ import {
   updateSettings,
 } from './store.js';
 import {
+  normalizeCustomerPhone,
+  createOrGetUser,
+  getUserById,
+  findUserByApiKey,
+  sanitizeCustomer,
+  listCustomers,
+  updateCustomer,
+  markUserLogin,
+  reserveCustomerRequest,
+  recordCustomerResult,
+  createChallenge,
+  consumeChallenge,
+  addCustomerLog,
+  listCustomerLogs,
+  getCustomerStats,
+  customerOtpHash,
+  getCustomerOtpTtl,
+  rotateCustomerApiKey,
+} from './customer-store.js';
+import {
   normalizePhone,
   generateOtp,
   renderOtpMessage,
@@ -62,6 +85,7 @@ import {
   removeSender,
   sendWhatsAppMessage,
 } from './whatsapp.js';
+import { sendProviderOtp } from './provider-api.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -152,6 +176,49 @@ const authLimiter = rateLimit({
   legacyHeaders: false,
   message: { ok: false, error: 'Too many pairing requests. Wait a moment and try again.' },
 });
+
+const ADMIN_PHONE = normalizeCustomerPhone(process.env.ADMIN_PHONE || '8930757407');
+const SUPPORT_URL = process.env.SUPPORT_URL || 'mailto:support@freewaotp.com';
+
+function extractCustomerToken(req) {
+  const auth = req.get('authorization') || '';
+  if (auth.toLowerCase().startsWith('bearer ')) return auth.slice(7).trim();
+  return parseCookies(req.headers?.cookie || '').freewa_customer_session || '';
+}
+
+function setCustomerCookie(res, session) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const maxAge = Math.floor(session.maxAgeMs / 1000);
+  res.setHeader('Set-Cookie', `freewa_customer_session=${encodeURIComponent(session.token)}; Path=/; HttpOnly; SameSite=None; Max-Age=${maxAge}${secure}`);
+}
+
+function requireCustomerAuth(req, res, next) {
+  const claims = verifyCustomerToken(extractCustomerToken(req));
+  if (!claims?.userId) return res.status(401).json({ ok: false, authRequired: true, error: 'Customer login required.' });
+  const user = getUserById(claims.userId);
+  if (!user) return res.status(401).json({ ok: false, authRequired: true, error: 'Customer account not found.' });
+  req.customer = user;
+  return next();
+}
+
+function authenticateCustomerApi(req, res, next) {
+  const direct = req.get('x-api-key') || (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  const user = findUserByApiKey(direct.trim());
+  if (!user) return res.status(401).json({ ok: false, error: 'Unauthorized: invalid or missing customer API key.' });
+  req.customer = user;
+  return next();
+}
+
+function clearCustomerCookie(res) {
+  res.setHeader('Set-Cookie', 'freewa_customer_session=; Path=/; HttpOnly; SameSite=None; Max-Age=0');
+}
+
+async function issuePortalOtp(phone, purpose) {
+  const otp = generateOtp(6);
+  await sendProviderOtp({ phone, otp });
+  createChallenge({ phone, purpose, hash: customerOtpHash(phone, otp), ttlSeconds: getCustomerOtpTtl() });
+  return getCustomerOtpTtl();
+}
 
 async function handleSendOtpForApp(targetApp, rawPhone, res, { isAdminTest = false } = {}) {
   const phone = normalizePhone(rawPhone);
@@ -285,6 +352,87 @@ function healthHandler(_req, res) {
 app.get('/health', healthHandler);
 app.get('/api/health', healthHandler);
 
+// ---------- Customer Portal Auth ----------
+app.get('/api/portal/config', (_req, res) => {
+  res.json({ ok: true, brand: 'FreeWA-OTP', supportUrl: SUPPORT_URL });
+});
+
+app.post('/api/auth/customer/request-otp', loginLimiter, async (req, res) => {
+  const phone = normalizeCustomerPhone(req.body?.phone);
+  if (phone.length < 10 || phone.length > 15) return res.status(400).json({ ok: false, error: 'Enter a valid phone number.' });
+  try {
+    const expiresIn = await issuePortalOtp(phone, `customer_login:${phone}`);
+    res.json({ ok: true, expiresIn, message: 'Login OTP sent.' });
+  } catch (err) {
+    res.status(err.status || 502).json({ ok: false, error: err.message || 'Could not send login OTP.' });
+  }
+});
+
+app.post('/api/auth/customer/verify-otp', verifyLimiter, (req, res) => {
+  const phone = normalizeCustomerPhone(req.body?.phone);
+  const otp = String(req.body?.otp || '').replace(/\s+/g, '');
+  const check = consumeChallenge({ phone, purpose: `customer_login:${phone}`, hash: customerOtpHash(phone, otp) });
+  if (!check.ok) return res.status(check.status).json({ ok: false, error: check.error });
+  const result = createOrGetUser(phone);
+  markUserLogin(result.user);
+  const session = signCustomerToken(result.user.id);
+  addCustomerLog({ userId: result.user.id, event: 'customer_login', status: 'ok', detail: 'Customer signed in with OTP.' });
+  setCustomerCookie(res, session);
+  res.json({ ok: true, authenticated: true, user: sanitizeCustomer(result.user), apiKey: result.apiKey, expiresAt: session.expiresAt });
+});
+
+app.get('/api/auth/customer/me', requireCustomerAuth, (req, res) => {
+  res.json({ ok: true, user: sanitizeCustomer(req.customer), supportUrl: SUPPORT_URL });
+});
+
+app.post('/api/auth/customer/logout', (_req, res) => {
+  clearCustomerCookie(res);
+  res.json({ ok: true });
+});
+
+app.post('/api/customer/api-key/rotate', requireCustomerAuth, (req, res) => {
+  const result = rotateCustomerApiKey(req.customer);
+  addCustomerLog({ userId: req.customer.id, event: 'api_key_rotated', status: 'warn', detail: 'Customer rotated their API key.' });
+  res.json({ ok: true, user: result.user, apiKey: result.apiKey });
+});
+
+app.post('/api/customer/support/appeal', requireCustomerAuth, (req, res) => {
+  addCustomerLog({ userId: req.customer.id, event: 'support_appeal', status: 'warn', detail: String(req.body?.message || 'Customer requested a review.').slice(0, 300) });
+  res.json({ ok: true, message: 'Your review request has been recorded. Please contact support for follow-up.' });
+});
+
+// ---------- Customer API (documented for integration) ----------
+app.post('/api/v1/customer/send-otp', enforceApiIpAllowlist, sendLimiter, authenticateCustomerApi, async (req, res) => {
+  const phone = normalizeCustomerPhone(req.body?.phone);
+  if (phone.length < 10 || phone.length > 15) return res.status(400).json({ ok: false, error: 'Provide a valid mobile number.' });
+  const reservation = reserveCustomerRequest(req.customer);
+  if (!reservation.ok) return res.status(reservation.status).json({ ok: false, error: reservation.error });
+  const otp = generateOtp(6);
+  try {
+    const result = await sendProviderOtp({ phone, otp });
+    createChallenge({ phone, purpose: `customer_api:${req.customer.id}:${phone}`, hash: customerOtpHash(phone, otp), ttlSeconds: getCustomerOtpTtl() });
+    addCustomerLog({ userId: req.customer.id, event: 'api_otp_sent', status: 'ok', detail: `OTP sent to ${phone.slice(-4)}.` });
+    res.json({ ok: true, message: 'OTP sent.', expiresIn: getCustomerOtpTtl(), messageId: result.id || null });
+  } catch (err) {
+    recordCustomerResult(req.customer, false);
+    addCustomerLog({ userId: req.customer.id, event: 'api_send_failed', status: 'err', detail: err.message });
+    res.status(err.status || 502).json({ ok: false, error: err.message || 'OTP provider failed.' });
+  }
+});
+
+app.post('/api/v1/customer/verify-otp', verifyLimiter, authenticateCustomerApi, (req, res) => {
+  const phone = normalizeCustomerPhone(req.body?.phone);
+  const otp = String(req.body?.otp || '').replace(/\s+/g, '');
+  const check = consumeChallenge({ phone, purpose: `customer_api:${req.customer.id}:${phone}`, hash: customerOtpHash(phone, otp) });
+  if (!check.ok) {
+    recordCustomerResult(req.customer, false);
+    return res.status(check.status).json({ ok: false, verified: false, error: check.error });
+  }
+  recordCustomerResult(req.customer, true);
+  addCustomerLog({ userId: req.customer.id, event: 'api_otp_verified', status: 'ok', detail: `OTP verified for ${phone.slice(-4)}.` });
+  res.json({ ok: true, verified: true, message: 'OTP verified successfully.' });
+});
+
 // ---------- Admin Auth Endpoints (Public) ----------
 app.get('/api/admin/auth/status', (req, res) => {
   res.json({ ok: true, ...getAuthStatusForRequest(req) });
@@ -340,6 +488,25 @@ app.post('/api/admin/auth/login', loginLimiter, (req, res) => {
     token: session.token,
     expiresAt: session.expiresAt,
   });
+});
+
+app.post('/api/admin/auth/request-otp', loginLimiter, async (req, res) => {
+  try {
+    const expiresIn = await issuePortalOtp(ADMIN_PHONE, `admin_login:${ADMIN_PHONE}`);
+    res.json({ ok: true, expiresIn, message: 'Admin OTP sent.' });
+  } catch (err) {
+    res.status(err.status || 502).json({ ok: false, error: err.message || 'Could not send admin OTP.' });
+  }
+});
+
+app.post('/api/admin/auth/verify-otp', verifyLimiter, (req, res) => {
+  const otp = String(req.body?.otp || '').replace(/\s+/g, '');
+  const check = consumeChallenge({ phone: ADMIN_PHONE, purpose: `admin_login:${ADMIN_PHONE}`, hash: customerOtpHash(ADMIN_PHONE, otp) });
+  if (!check.ok) return res.status(check.status).json({ ok: false, error: check.error });
+  const session = signAdminToken();
+  setSessionCookie(res, session.token, session.maxAgeMs);
+  addLog({ appName: 'Admin Auth', event: 'admin_otp_login', status: 'ok', detail: 'Admin signed in with OTP.' });
+  res.json({ ok: true, authenticated: true, token: session.token, expiresAt: session.expiresAt });
 });
 
 app.post('/api/admin/auth/logout', (req, res) => {
@@ -422,9 +589,27 @@ app.get('/api/admin/overview', requireAdminAuth, (req, res) => {
     pool: getSenderPoolSnapshot(),
     settings: getSettings(),
     stats: getSummaryStats(),
+    customers: getCustomerStats(),
     apps: listApps(),
     logs: listLogs(50),
   });
+});
+
+// Customer administration: the admin role can inspect, limit, suspend, and restore accounts.
+app.get('/api/admin/customers', requireAdminAuth, (_req, res) => {
+  res.json({ ok: true, customers: listCustomers(), stats: getCustomerStats() });
+});
+
+app.get('/api/admin/customers/:id/logs', requireAdminAuth, (req, res) => {
+  res.json({ ok: true, logs: listCustomerLogs(req.params.id) });
+});
+
+app.patch('/api/admin/customers/:id', requireAdminAuth, (req, res) => {
+  const updated = updateCustomer(req.params.id, req.body || {});
+  if (!updated) return res.status(404).json({ ok: false, error: 'Customer not found.' });
+  addCustomerLog({ userId: req.params.id, event: 'admin_account_update', status: 'warn', detail: `Admin updated account: ${JSON.stringify(req.body || {})}` });
+  addLog({ appName: 'Customer Admin', event: 'customer_updated', status: 'warn', detail: `Updated customer ${req.params.id}` });
+  res.json({ ok: true, customer: updated });
 });
 
 // Multi-Sender Pool Management

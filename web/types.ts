@@ -1,6 +1,6 @@
 export type OtpStyle = 'spaced_grouped' | 'spaced' | 'compact';
 
-export type ViewId = 'overview' | 'auth' | 'apps' | 'test' | 'docs';
+export type ViewId = 'overview' | 'auth' | 'apps' | 'test' | 'docs' | 'customers';
 
 export type SenderState =
   | 'active'

@@ -125,7 +125,40 @@ curl -X POST "http://localhost:3000/api/v1/apps/my-app/verify-otp" \
 
 The dashboard **Docs** tab includes JavaScript, Node.js, Python, and cURL examples.
 
-## `06 // technology_stack`
+## `06 // customer_portal`
+
+The public customer portal is served at `/`. Provider administration is isolated at `/admin`.
+
+### Customer sign-in
+
+1. Customer opens `/` and enters their phone number.
+2. FreeWA-OTP sends a login OTP through the configured provider.
+3. After verification, a customer account and private `fw_live_...` API key are created.
+4. The customer can view usage, rotate the key, read integration examples, and contact support.
+
+### Customer API
+
+Send an OTP with the customer key:
+
+```bash
+curl -X POST "https://your-freewa-domain.example/api/v1/customer/send-otp" \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: fw_live_YOUR_CUSTOMER_KEY" \
+  -d '{"phone":"9876543210"}'
+```
+
+Verify the OTP:
+
+```bash
+curl -X POST "https://your-freewa-domain.example/api/v1/customer/verify-otp" \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: fw_live_YOUR_CUSTOMER_KEY" \
+  -d '{"phone":"9876543210","otp":"482910"}'
+```
+
+Customer limits, bans, and provider-side logs are controlled by the admin at `/admin`. A suspended customer sees a review/support flow instead of API access.
+
+## `07 // technology_stack`
 
 <div align="center">
 
@@ -141,7 +174,7 @@ SECURITY       JWT · SHA-256 · rate limiting · CORS
 DEPLOYMENT     Cloudflare Pages · Render · VPS-compatible
 ```
 
-## `07 // current_operations`
+## `08 // current_operations`
 
 ```diff
 + Independent FreeWA-OTP branding and UI
@@ -155,7 +188,7 @@ DEPLOYMENT     Cloudflare Pages · Render · VPS-compatible
 ! Priority: Keep delivery reliable and secrets private.
 ```
 
-## `08 // developer_manifesto`
+## `09 // developer_manifesto`
 
 <div align="center">
 
@@ -174,7 +207,7 @@ DEPLOYMENT     Cloudflare Pages · Render · VPS-compatible
 
 > “Build the gateway. Own the flow.”
 
-## `09 // credits_and_attribution`
+## `10 // credits_and_attribution`
 
 **Project maintainer:** [Farid / F4DID](https://github.com/f4did)
 
@@ -192,7 +225,7 @@ DEPLOYMENT     Cloudflare Pages · Render · VPS-compatible
 
 FreeWA-OTP is provided under the MIT License. Please preserve the license and attribution notices when redistributing the source.
 
-## `10 // establish_connection`
+## `11 // establish_connection`
 
 <div align="center">
 

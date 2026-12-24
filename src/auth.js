@@ -135,6 +135,46 @@ export function revokeAdminToken(token) {
   }
 }
 
+function signPortalToken(claims) {
+  const now = Math.floor(Date.now() / 1000);
+  const exp = now + TOKEN_TTL_SECONDS;
+  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const payload = base64UrlEncode(JSON.stringify({ ...claims, jti: crypto.randomBytes(12).toString('hex'), iat: now, exp }));
+  const signature = base64UrlEncode(crypto.createHmac('sha256', JWT_SECRET).update(`${header}.${payload}`).digest());
+  return {
+    token: `${header}.${payload}.${signature}`,
+    expiresAt: new Date(exp * 1000).toISOString(),
+    maxAgeMs: TOKEN_TTL_SECONDS * 1000,
+  };
+}
+
+function verifyPortalToken(token, expectedSub) {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [header, payload, signature] = parts;
+  const expectedSig = base64UrlEncode(crypto.createHmac('sha256', JWT_SECRET).update(`${header}.${payload}`).digest());
+  if (!safeCompare(signature, expectedSig)) return null;
+  try {
+    const parsedHeader = JSON.parse(base64UrlDecode(header));
+    const claims = JSON.parse(base64UrlDecode(payload));
+    const now = Math.floor(Date.now() / 1000);
+    if (parsedHeader.alg !== 'HS256' || claims.sub !== expectedSub || claims.exp <= now) return null;
+    if (claims.jti && revokedJtis.has(claims.jti)) return null;
+    return claims;
+  } catch {
+    return null;
+  }
+}
+
+export function signCustomerToken(userId) {
+  return signPortalToken({ sub: 'customer', role: 'customer', userId });
+}
+
+export function verifyCustomerToken(token) {
+  return verifyPortalToken(token, 'customer');
+}
+
 export function parseCookies(cookieHeader) {
   const cookies = {};
   if (!cookieHeader || typeof cookieHeader !== 'string') return cookies;

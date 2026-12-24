@@ -14,6 +14,7 @@ export class ApiError extends Error {
 }
 
 const TOKEN_STORAGE_KEY = 'freewa_admin_jwt';
+const API_BASE_URL = String(import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
 export function getAdminToken(): string {
   return sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
@@ -37,7 +38,7 @@ export async function apiRequest<T>(url: string, options: RequestInit = {}): Pro
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(url, {
+  const res = await fetch(`${API_BASE_URL}${url}`, {
     ...options,
     headers,
     credentials: 'include',

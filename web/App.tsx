@@ -10,6 +10,7 @@ import {
   Send,
   ShieldCheck,
   Smartphone,
+  Users,
 } from 'lucide-react';
 import { ApiKeyModal } from './components/ApiKeyModal';
 import { AppEditorModal } from './components/AppEditorModal';
@@ -23,7 +24,9 @@ import { DocsView } from './views/DocsView';
 import { OverviewView } from './views/OverviewView';
 import { SenderAuthView } from './views/SenderAuthView';
 import { TestConsoleView } from './views/TestConsoleView';
+import { CustomersView } from './views/CustomersView';
 import logo from '../assets/freewa-logo-transparent.png';
+import { CustomerPortal } from './CustomerPortal';
 import type {
   ActivityLog,
   AppPayload,
@@ -80,6 +83,13 @@ const NAV_ITEMS: Array<{
     subtitle: 'Ready-to-copy code for your apps',
     icon: BookOpen,
   },
+  {
+    id: 'customers',
+    label: 'Customers',
+    shortLabel: 'Users',
+    subtitle: 'Manage customer accounts, limits, and access',
+    icon: Users,
+  },
 ];
 
 const DEFAULT_SETTINGS: GatewaySettings = {
@@ -121,11 +131,14 @@ interface ConfirmState {
   action: (() => Promise<void>) | null;
 }
 
-export default function App() {
+function AdminDashboard() {
   const [authChecking, setAuthChecking] = useState(true);
   const [authRequired, setAuthRequired] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
+  const [adminLoginMode, setAdminLoginMode] = useState<'password' | 'otp'>('password');
+  const [adminOtp, setAdminOtp] = useState('');
+  const [adminOtpSent, setAdminOtpSent] = useState(false);
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState('');
 
@@ -296,6 +309,39 @@ export default function App() {
     setAdminToken('');
     setAuthenticated(false);
     showToast('Signed out');
+  };
+
+  const requestAdminOtp = async () => {
+    setLoginError('');
+    setLoginBusy(true);
+    try {
+      await apiRequest('/api/admin/auth/request-otp', { method: 'POST' });
+      setAdminOtpSent(true);
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Could not send admin OTP.');
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
+  const verifyAdminOtp = async (e: FormEvent) => {
+    e.preventDefault();
+    setLoginError('');
+    setLoginBusy(true);
+    try {
+      const res = await apiRequest<{ token?: string }>('/api/admin/auth/verify-otp', {
+        method: 'POST',
+        body: JSON.stringify({ otp: adminOtp }),
+      });
+      if (res.token) setAdminToken(res.token);
+      setAdminOtp('');
+      setAuthenticated(true);
+      await loadOverview();
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Invalid admin OTP.');
+    } finally {
+      setLoginBusy(false);
+    }
   };
 
   const navigate = useCallback((next: ViewId) => {
@@ -493,29 +539,22 @@ export default function App() {
             </div>
           </div>
 
-          <form onSubmit={handleLogin} className="mt-5 flex flex-col gap-3">
-            <input
-              type="password"
-              autoComplete="current-password"
-              required
-              value={passwordInput}
-              onChange={(e) => setPasswordInput(e.target.value)}
-              placeholder="Admin password"
-              className="w-full rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-[14px] text-zinc-900 focus:border-emerald-600"
-            />
-            <button
-              type="submit"
-              disabled={loginBusy}
-              className="w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-[14px] font-semibold text-white hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-55"
-            >
-              {loginBusy ? 'Signing in…' : 'Open Dashboard'}
-            </button>
+          <div className="mt-5 grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
+            <button type="button" onClick={() => { setAdminLoginMode('password'); setLoginError(''); }} className={cn('rounded-lg px-3 py-2 text-xs font-bold', adminLoginMode === 'password' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500')}>Password</button>
+            <button type="button" onClick={() => { setAdminLoginMode('otp'); setLoginError(''); }} className={cn('rounded-lg px-3 py-2 text-xs font-bold', adminLoginMode === 'otp' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500')}>Phone OTP</button>
+          </div>
+          {adminLoginMode === 'password' ? <form onSubmit={handleLogin} className="mt-3 flex flex-col gap-3">
+            <input type="password" autoComplete="current-password" required value={passwordInput} onChange={(e) => setPasswordInput(e.target.value)} placeholder="Admin password" className="w-full rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-[14px] text-zinc-900 focus:border-emerald-600" />
+            <button type="submit" disabled={loginBusy} className="freewa-primary w-full rounded-lg px-4 py-2.5 text-[14px] font-semibold text-white disabled:opacity-55">{loginBusy ? 'Signing in…' : 'Open Admin Dashboard'}</button>
+          </form> : <form onSubmit={verifyAdminOtp} className="mt-3 flex flex-col gap-3">
+            {adminOtpSent && <input inputMode="numeric" autoFocus required value={adminOtp} onChange={(e) => setAdminOtp(e.target.value)} placeholder="Admin OTP" className="w-full rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-center text-[16px] font-black tracking-[.35em] text-zinc-900 focus:border-emerald-600" />}
+            <button type={adminOtpSent ? 'submit' : 'button'} onClick={adminOtpSent ? undefined : requestAdminOtp} disabled={loginBusy} className="freewa-primary w-full rounded-lg px-4 py-2.5 text-[14px] font-semibold text-white disabled:opacity-55">{loginBusy ? 'Working…' : adminOtpSent ? 'Verify Admin OTP' : 'Send Admin OTP'}</button>
+          </form>}
             {loginError && (
               <p className="m-0 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[13px] font-medium text-red-700">
                 {loginError}
               </p>
             )}
-          </form>
         </div>
         <Toast message={toast} />
       </div>
@@ -729,13 +768,15 @@ export default function App() {
             {view === 'docs' && (
               <DocsView apps={apps} baseUrl={baseUrl} onCopied={showToast} />
             )}
+
+            {view === 'customers' && <CustomersView />}
           </div>
         </main>
 
         {/* Simple Zero-Lag Mobile Bottom Bar */}
         <nav
           aria-label="Mobile navigation"
-          className="freewa-mobile-nav z-20 grid shrink-0 grid-cols-5 px-1.5 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] md:hidden"
+          className="freewa-mobile-nav z-20 grid shrink-0 grid-cols-6 px-1.5 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] md:hidden"
         >
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -802,4 +843,9 @@ export default function App() {
       <Toast message={toast} />
     </div>
   );
+}
+
+export default function App() {
+  const isAdminRoute = window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/');
+  return isAdminRoute ? <AdminDashboard /> : <CustomerPortal />;
 }

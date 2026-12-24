@@ -3,7 +3,7 @@ services:
     name: freewa-otp
     runtime: node
     plan: free
-    buildCommand: npm install && npm run build
+    buildCommand: npm install --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /health
     envVars:
@@ -19,3 +19,17 @@ services:
         sync: false
       - key: ALLOWED_ORIGINS
         sync: false
+      - key: OTP_PROVIDER_URL
+        value: https://bulkblaster-biotp-api-290441563653.asia-south1.run.app/send-otp
+      - key: OTP_PROVIDER_API_KEY
+        sync: false
+      - key: OTP_PROVIDER_SENDER_TYPE
+        value: FREEWAOTP
+      - key: ADMIN_PHONE
+        value: 8930757407
+      - key: SUPPORT_URL
+        sync: false
+      - key: CUSTOMER_DEFAULT_DAILY_LIMIT
+        value: "50"
+      - key: CUSTOMER_OTP_TTL_SECONDS
+        value: "300"
