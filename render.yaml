@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: freewa-otp
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: WHATSAPP_PROVIDER
+        value: baileys
+      - key: NODE_ENV
+        value: production
+      - key: DEV_MODE
+        value: "false"
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
