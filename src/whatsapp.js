@@ -298,9 +298,9 @@ export async function initWhatsApp() {
   }
 }
 
-export function getSenderPoolSnapshot() {
+export function getSenderPoolSnapshot(ownerId = null) {
   const settings = getSettings();
-  const senders = listRawSenders().map((s) => {
+  const senders = listRawSenders().filter((s) => ownerId === null || s.ownerId === ownerId).map((s) => {
     const rt = runtimes.get(s.id);
     const clean = sanitizeSender(s);
     let effectiveStatus = clean.status;
@@ -354,14 +354,14 @@ export function getWhatsAppStatus() {
   };
 }
 
-export async function addAndPairSender({ label, phone: rawPhone }) {
+export async function addAndPairSender({ label, phone: rawPhone, ownerId = 'admin' }) {
   if (PROVIDER !== 'baileys') {
     const err = new Error('Pairing codes are only used when WHATSAPP_PROVIDER=baileys.');
     err.status = 400;
     throw err;
   }
 
-  const sender = createSenderRecord({ label });
+  const sender = createSenderRecord({ label, ownerId, ownerType: ownerId === 'admin' ? 'admin' : 'customer' });
   try {
     const result = await pairExistingSender(sender.id, rawPhone);
     return result;
@@ -480,7 +480,7 @@ export async function pairExistingSender(senderId, rawPhone) {
     senderId,
     pairingCode: formatted,
     phone: `+${phone}`,
-    pool: getSenderPoolSnapshot(),
+    pool: getSenderPoolSnapshot(sender.ownerId),
   };
 }
 
@@ -558,10 +558,10 @@ export async function removeSender(senderId) {
 }
 
 // ---------- LRU Round-Robin Selection ----------
-function getOrderedHealthyCandidates() {
+function getOrderedHealthyCandidates(ownerId = 'admin') {
   const settings = getSettings();
   const lastId = getLastUsedSenderId();
-  const raw = listRawSenders();
+  const raw = listRawSenders().filter((sender) => sender.ownerId === ownerId);
 
   const healthy = [];
   for (const sender of raw) {
@@ -674,7 +674,7 @@ async function sendViaMetaApi({ to, otp }) {
   return { id: data?.messages?.[0]?.id ?? null, senderId: 'meta', senderLabel: 'Meta Cloud API' };
 }
 
-export async function sendWhatsAppMessage({ to, text, otp }) {
+export async function sendWhatsAppMessage({ to, text, otp, ownerId = 'admin' }) {
   if (PROVIDER === 'dev') {
     console.log(`[DEV_MODE] Simulated WhatsApp send to +${to} (OTP hidden)`);
     return { id: 'dev-mode', senderId: 'dev', senderLabel: 'DEV Simulator' };
@@ -687,9 +687,11 @@ export async function sendWhatsAppMessage({ to, text, otp }) {
 
   // Baileys: Sequential FIFO queue + jitter + LRU rotation + onWhatsApp check + typing sim + failover
   return enqueueBaileysSend(async () => {
-    const candidates = getOrderedHealthyCandidates();
+    const candidates = getOrderedHealthyCandidates(ownerId);
     if (candidates.length === 0) {
-      const err = new Error('No active WhatsApp sender available. Link a sender or wait for cooldown to reset.');
+      const err = new Error(ownerId === 'admin'
+        ? 'No active WhatsApp sender available. Link a sender or wait for cooldown to reset.'
+        : 'No active WhatsApp sender is linked to this customer account. Add a sender number in your customer workspace first.');
       err.status = 502;
       throw err;
     }

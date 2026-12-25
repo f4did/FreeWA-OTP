@@ -56,6 +56,8 @@ export interface SenderInfo {
   id: string;
   label: string;
   phone: string | null;
+  ownerType?: 'admin' | 'customer';
+  ownerId?: string;
   status: SenderState;
   paused: boolean;
   ready: boolean;

@@ -202,7 +202,7 @@ export function SenderAuthView({
                         {sender.label}
                       </h3>
                       <p className="mt-0.5 truncate font-mono text-[12px] text-zinc-500 tabular-nums">
-                        {sender.phone || 'Not linked'} · {formatRelativeTime(sender.lastUsedAt)}
+                        {sender.phone || 'Not linked'} · {sender.ownerType === 'customer' ? `Customer ${sender.ownerId || ''}` : 'Provider admin'} · {formatRelativeTime(sender.lastUsedAt)}
                       </p>
                     </div>
                     <span

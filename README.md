@@ -158,6 +158,51 @@ curl -X POST "https://your-freewa-domain.example/api/v1/customer/verify-otp" \
 
 Customer limits, bans, and provider-side logs are controlled by the admin at `/admin`. A suspended customer sees a review/support flow instead of API access.
 
+### Sender ownership rules
+
+- Every account has its own `fw_live_...` API key and its own WhatsApp sender pool.
+- Numbers added from `/admin` belong to the provider admin and are never selected for customer API requests.
+- Customers add and pair their own WhatsApp numbers from the customer workspace. Their API can select only those numbers.
+- The admin sees all customer numbers in clear form for support, plus all customer activity logs. Customers see only their own numbers.
+- Customer OTP sending requires at least one active customer-owned Baileys sender.
+
+### Wire it into anything
+
+The API is intentionally framework-neutral. The same flow works in a website backend, mobile backend, Telegram/Discord bot, CRM, WordPress plugin, serverless function, cron job, or automation tool:
+
+1. Store `fw_live_...` in a server-side secret named `FREEWA_API_KEY`.
+2. When a user starts sign-in, call `POST /api/v1/customer/send-otp`.
+3. Display an OTP input in your own UI.
+4. Call `POST /api/v1/customer/verify-otp` with the same phone and entered code.
+5. Create your session only after `verified: true`.
+6. Handle `401` as an invalid/revoked key, `403` as a banned account, and `429` as a limit/cooldown response.
+
+Python:
+
+```python
+import os
+import requests
+
+BASE = "https://your-freewa-domain.example"
+HEADERS = {"x-api-key": os.environ["FREEWA_API_KEY"]}
+
+requests.post(
+    f"{BASE}/api/v1/customer/send-otp",
+    headers=HEADERS,
+    json={"phone": "9876543210"},
+    timeout=20,
+).raise_for_status()
+
+verified = requests.post(
+    f"{BASE}/api/v1/customer/verify-otp",
+    headers=HEADERS,
+    json={"phone": "9876543210", "otp": user_entered_otp},
+    timeout=20,
+).json()
+```
+
+Automation tools such as n8n, Make, Zapier, or custom workers only need an HTTP POST node with the `x-api-key` header and a JSON body. Keep the key in the tool's encrypted secret/credential store, never in a public workflow export.
+
 ## `07 // technology_stack`
 
 <div align="center">

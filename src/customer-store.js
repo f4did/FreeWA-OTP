@@ -140,6 +140,13 @@ export function rotateCustomerApiKey(user) {
   return { user: sanitizeUser(user), apiKey };
 }
 
+export function revokeCustomerApiKey(user) {
+  user.apiKeyHash = null;
+  user.apiKeyPrefix = 'Revoked — issue a new key';
+  saveDb();
+  return sanitizeUser(user);
+}
+
 export function sanitizeCustomer(user) {
   return sanitizeUser(user);
 }

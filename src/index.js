@@ -44,6 +44,7 @@ import {
   getSummaryStats,
   getSettings,
   updateSettings,
+  getSenderById,
 } from './store.js';
 import {
   normalizeCustomerPhone,
@@ -64,6 +65,7 @@ import {
   customerOtpHash,
   getCustomerOtpTtl,
   rotateCustomerApiKey,
+  revokeCustomerApiKey,
 } from './customer-store.js';
 import {
   normalizePhone,
@@ -396,6 +398,12 @@ app.post('/api/customer/api-key/rotate', requireCustomerAuth, (req, res) => {
   res.json({ ok: true, user: result.user, apiKey: result.apiKey });
 });
 
+app.post('/api/customer/api-key/revoke', requireCustomerAuth, (req, res) => {
+  const user = revokeCustomerApiKey(req.customer);
+  addCustomerLog({ userId: req.customer.id, event: 'api_key_revoked', status: 'warn', detail: 'Customer revoked their API key.' });
+  res.json({ ok: true, user, message: 'API key revoked. Issue a new key before making API requests.' });
+});
+
 app.post('/api/customer/support/appeal', requireCustomerAuth, (req, res) => {
   addCustomerLog({ userId: req.customer.id, event: 'support_appeal', status: 'warn', detail: String(req.body?.message || 'Customer requested a review.').slice(0, 300) });
   res.json({ ok: true, message: 'Your review request has been recorded. Please contact support for follow-up.' });
@@ -409,7 +417,12 @@ app.post('/api/v1/customer/send-otp', enforceApiIpAllowlist, sendLimiter, authen
   if (!reservation.ok) return res.status(reservation.status).json({ ok: false, error: reservation.error });
   const otp = generateOtp(6);
   try {
-    const result = await sendProviderOtp({ phone, otp });
+    const result = await sendWhatsAppMessage({
+      to: phone,
+      otp,
+      text: `Your FreeWA-OTP verification code is ${otp}. It expires in 5 minutes.`,
+      ownerId: req.customer.id,
+    });
     createChallenge({ phone, purpose: `customer_api:${req.customer.id}:${phone}`, hash: customerOtpHash(phone, otp), ttlSeconds: getCustomerOtpTtl() });
     addCustomerLog({ userId: req.customer.id, event: 'api_otp_sent', status: 'ok', detail: `OTP sent to ${phone.slice(-4)}.` });
     res.json({ ok: true, message: 'OTP sent.', expiresIn: getCustomerOtpTtl(), messageId: result.id || null });
@@ -417,6 +430,61 @@ app.post('/api/v1/customer/send-otp', enforceApiIpAllowlist, sendLimiter, authen
     recordCustomerResult(req.customer, false);
     addCustomerLog({ userId: req.customer.id, event: 'api_send_failed', status: 'err', detail: err.message });
     res.status(err.status || 502).json({ ok: false, error: err.message || 'OTP provider failed.' });
+  }
+});
+
+// Customer sender management is strictly scoped to the signed-in customer.
+app.get('/api/customer/senders', requireCustomerAuth, (_req, res) => {
+  res.json({ ok: true, pool: getSenderPoolSnapshot(_req.customer.id) });
+});
+
+app.post('/api/customer/senders', requireCustomerAuth, authLimiter, async (req, res) => {
+  try {
+    const result = await addAndPairSender({
+      label: req.body?.label,
+      phone: req.body?.phone,
+      ownerId: req.customer.id,
+    });
+    addCustomerLog({ userId: req.customer.id, event: 'sender_added', status: 'ok', detail: `Customer linked sender ${result.phone}.` });
+    res.status(201).json({ ok: true, ...result });
+  } catch (err) {
+    res.status(err.status || 500).json({ ok: false, error: err?.message || 'Failed to add sender.' });
+  }
+});
+
+app.post('/api/customer/senders/:id/pair', requireCustomerAuth, authLimiter, async (req, res) => {
+  const sender = getSenderById(req.params.id);
+  if (!sender || sender.ownerId !== req.customer.id) return res.status(404).json({ ok: false, error: 'Sender not found.' });
+  try {
+    const result = await pairExistingSender(req.params.id, req.body?.phone);
+    res.json({ ok: true, ...result, pool: getSenderPoolSnapshot(req.customer.id) });
+  } catch (err) {
+    res.status(err.status || 500).json({ ok: false, error: err?.message || 'Failed to pair sender.' });
+  }
+});
+
+app.patch('/api/customer/senders/:id', requireCustomerAuth, async (req, res) => {
+  const sender = getSenderById(req.params.id);
+  if (!sender || sender.ownerId !== req.customer.id) return res.status(404).json({ ok: false, error: 'Sender not found.' });
+  try {
+    let pool = null;
+    if (typeof req.body?.paused === 'boolean') pool = await toggleSenderPause(req.params.id, req.body.paused);
+    if (req.body?.label !== undefined) pool = await updateSenderLabel(req.params.id, req.body.label);
+    res.json({ ok: true, pool: getSenderPoolSnapshot(req.customer.id) || pool });
+  } catch (err) {
+    res.status(err.status || 400).json({ ok: false, error: err?.message || 'Update failed.' });
+  }
+});
+
+app.delete('/api/customer/senders/:id', requireCustomerAuth, async (req, res) => {
+  const sender = getSenderById(req.params.id);
+  if (!sender || sender.ownerId !== req.customer.id) return res.status(404).json({ ok: false, error: 'Sender not found.' });
+  try {
+    const pool = await removeSender(req.params.id);
+    addCustomerLog({ userId: req.customer.id, event: 'sender_removed', status: 'warn', detail: `Customer removed sender ${sender.phone || sender.label}.` });
+    res.json({ ok: true, pool: getSenderPoolSnapshot(req.customer.id) || pool });
+  } catch (err) {
+    res.status(err.status || 400).json({ ok: false, error: err?.message || 'Delete failed.' });
   }
 });
 
@@ -602,6 +670,10 @@ app.get('/api/admin/customers', requireAdminAuth, (_req, res) => {
 
 app.get('/api/admin/customers/:id/logs', requireAdminAuth, (req, res) => {
   res.json({ ok: true, logs: listCustomerLogs(req.params.id) });
+});
+
+app.get('/api/admin/customer-logs', requireAdminAuth, (_req, res) => {
+  res.json({ ok: true, logs: listCustomerLogs() });
 });
 
 app.patch('/api/admin/customers/:id', requireAdminAuth, (req, res) => {

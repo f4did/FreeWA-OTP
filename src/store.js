@@ -133,7 +133,14 @@ function hydrateDb(parsed) {
     : [];
   return {
     apps,
-    senders: Array.isArray(parsed?.senders) ? parsed.senders : [],
+    senders: Array.isArray(parsed?.senders)
+      ? parsed.senders.map((sender) => ({
+          ...sender,
+          // Legacy sender records belong to the provider admin.
+          ownerType: sender.ownerType || (sender.ownerId && sender.ownerId !== 'admin' ? 'customer' : 'admin'),
+          ownerId: sender.ownerId || 'admin',
+        }))
+      : [],
     rotationState: {
       lastSenderId: parsed?.rotationState?.lastSenderId || null,
     },
@@ -327,6 +334,8 @@ export function sanitizeSender(sender) {
     id: sender.id,
     label: sender.label,
     phone: sender.phone || null,
+    ownerType: sender.ownerType || 'admin',
+    ownerId: sender.ownerId || 'admin',
     status: sender.paused ? 'paused' : sender.status,
     paused: Boolean(sender.paused),
     cooldownUntil: sender.cooldownUntil || null,
@@ -359,13 +368,15 @@ export function getSenderById(id) {
   return s;
 }
 
-export function createSenderRecord({ label, phone = null }) {
+export function createSenderRecord({ label, phone = null, ownerId = 'admin', ownerType = ownerId === 'admin' ? 'admin' : 'customer' }) {
   const cleanLabel = String(label || '').trim().slice(0, 40) || `Sender ${db.senders.length + 1}`;
   const id = `sender_${crypto.randomBytes(6).toString('hex')}`;
   const sender = {
     id,
     label: cleanLabel,
     phone,
+    ownerType,
+    ownerId,
     jid: null,
     status: 'disconnected',
     paused: false,
