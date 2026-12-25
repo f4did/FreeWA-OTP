@@ -33,3 +33,13 @@ services:
         value: "50"
       - key: CUSTOMER_OTP_TTL_SECONDS
         value: "300"
+      - key: CLOUDFLARE_STORAGE_ENABLED
+        value: "true"
+      - key: CLOUDFLARE_STORAGE_RESTORE
+        value: "true"
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: CLOUDFLARE_R2_BUCKET
+        value: freewaotp-storage

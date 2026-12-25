@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { generateApiKey, hashApiKey, maskApiKey, verifyApiKeyHash } from './store.js';
+import { isCloudStorageEnabled, readRemoteJson, writeRemoteJson, persistRemoteJson } from './cloud-storage.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const ROOT_DIR = path.resolve(path.dirname(__filename), '..');
@@ -21,32 +22,44 @@ function emptyDb() {
   return { users: [], challenges: [], logs: [] };
 }
 
-function loadDb() {
+async function loadDb() {
   ensureDir();
+  if (isCloudStorageEnabled() && process.env.CLOUDFLARE_STORAGE_RESTORE !== 'false') {
+    try {
+      const remote = await readRemoteJson('snapshots/customers.json');
+      if (remote) return remote;
+    } catch (error) {
+      console.error(`[Cloudflare storage] customer restore skipped: ${error.message}`);
+    }
+  }
   try {
     if (fs.existsSync(DB_PATH)) {
       const parsed = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
-      return {
+      const local = {
         users: Array.isArray(parsed.users) ? parsed.users : [],
         challenges: Array.isArray(parsed.challenges) ? parsed.challenges : [],
         logs: Array.isArray(parsed.logs) ? parsed.logs : [],
       };
+      if (isCloudStorageEnabled()) await writeRemoteJson('snapshots/customers.json', local).catch(() => {});
+      return local;
     }
   } catch {
     // Start fresh if the customer store is malformed.
   }
   const fresh = emptyDb();
   fs.writeFileSync(DB_PATH, JSON.stringify(fresh, null, 2), 'utf8');
+  if (isCloudStorageEnabled()) await writeRemoteJson('snapshots/customers.json', fresh).catch(() => {});
   return fresh;
 }
 
-let db = loadDb();
+let db = await loadDb();
 
 function saveDb() {
   ensureDir();
   const tmp = `${DB_PATH}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
   fs.renameSync(tmp, DB_PATH);
+  persistRemoteJson('snapshots/customers.json', db);
 }
 
 function cleanPhone(raw) {

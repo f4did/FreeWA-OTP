@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { isCloudStorageEnabled, readRemoteJson, writeRemoteJson, persistRemoteJson } from './cloud-storage.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -156,24 +157,35 @@ function hydrateDb(parsed) {
   };
 }
 
-function loadDb() {
+async function loadDb() {
   ensureDir(DATA_DIR);
+  if (isCloudStorageEnabled() && process.env.CLOUDFLARE_STORAGE_RESTORE !== 'false') {
+    try {
+      const remote = await readRemoteJson('snapshots/db.json');
+      if (remote) return hydrateDb(remote);
+    } catch (error) {
+      console.error(`[Cloudflare storage] restore skipped: ${error.message}`);
+    }
+  }
   for (const candidatePath of [DB_PATH, DB_BAK_PATH]) {
     if (!fs.existsSync(candidatePath)) continue;
     try {
       const raw = fs.readFileSync(candidatePath, 'utf8');
       const parsed = JSON.parse(raw);
-      return hydrateDb(parsed);
+      const local = hydrateDb(parsed);
+      if (isCloudStorageEnabled()) await writeRemoteJson('snapshots/db.json', local).catch(() => {});
+      return local;
     } catch {
       // try backup file next
     }
   }
   const fresh = makeEmptyDb();
   fs.writeFileSync(DB_PATH, JSON.stringify(fresh, null, 2), 'utf8');
+  if (isCloudStorageEnabled()) await writeRemoteJson('snapshots/db.json', fresh).catch(() => {});
   return fresh;
 }
 
-let db = loadDb();
+let db = await loadDb();
 
 function saveDb() {
   ensureDir(DATA_DIR);
@@ -187,6 +199,7 @@ function saveDb() {
   const tmpPath = `${DB_PATH}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
   fs.renameSync(tmpPath, DB_PATH);
+  persistRemoteJson('snapshots/db.json', db);
 }
 
 // Auto-migrate legacy single-sender auth_info/creds.json into auth_info/<senderId>/

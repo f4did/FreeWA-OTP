@@ -158,6 +158,10 @@ curl -X POST "https://your-freewa-domain.example/api/v1/customer/verify-otp" \
 
 Customer limits, bans, and provider-side logs are controlled by the admin at `/admin`. A suspended customer sees a review/support flow instead of API access.
 
+### Persistent storage migration
+
+The dedicated Cloudflare D1 database `freewaotp-db` is provisioned and its schema is in `migrations/0001_freewaotp_storage.sql`. The dedicated R2 bucket `freewaotp-storage` is also provisioned. The current persistence bridge keeps the existing JSON format, restores snapshots from R2 at startup, and mirrors every local write to R2. This lets the Render service keep its current APIs while gaining durable recovery; D1 is reserved for the next structured-data cutover.
+
 ### Sender ownership rules
 
 - Every account has its own `fw_live_...` API key and its own WhatsApp sender pool.
